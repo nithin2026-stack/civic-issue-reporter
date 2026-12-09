@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CivicPulse - Report a Civic Issue</title>
+<style>
+  :root {
+    --bg: #f5f7fa; --card: #ffffff; --ink: #1c2430; --muted: #5b6676;
+    --line: #e1e6ee; --brand: #0b6e4f; --brand-dark: #08543c;
+    --open: #c2410c; --progress: #a16207; --resolved: #15803d;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         background: var(--bg); color: var(--ink); line-height: 1.5; }
+  header { background: var(--brand); color: #fff; padding: 20px 16px; }
+  header h1 { margin: 0; font-size: 1.4rem; }
+  header p { margin: 4px 0 0; opacity: .9; font-size: .95rem; }
+  main { max-width: 960px; margin: 0 auto; padding: 16px; display: grid; gap: 20px;
+         grid-template-columns: 1fr; }
+  @media (min-width: 820px) { main { grid-template-columns: 340px 1fr; align-items: start; } }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  h2 { margin: 0 0 12px; font-size: 1.1rem; }
+  label { display: block; font-size: .85rem; color: var(--muted); margin: 10px 0 4px; }
+  input, select, textarea { width: 100%; padding: 9px 10px; border: 1px solid var(--line);
+         border-radius: 8px; font: inherit; background: #fff; }
+  textarea { resize: vertical; min-height: 70px; }
+  button { font: inherit; cursor: pointer; border: 0; border-radius: 8px; padding: 10px 14px; }
+  .primary { background: var(--brand); color: #fff; width: 100%; margin-top: 14px; font-weight: 600; }
+  .primary:hover { background: var(--brand-dark); }
+  .primary:disabled { opacity: .6; cursor: wait; }
+  .toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+  .toolbar select { width: auto; }
+  .issue { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-bottom: 12px;
+           display: grid; grid-template-columns: 1fr; gap: 8px; }
+  .issue img { width: 100%; max-height: 220px; object-fit: cover; border-radius: 8px; }
+  .issue h3 { margin: 0; font-size: 1rem; }
+  .meta { font-size: .8rem; color: var(--muted); }
+  .badge { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: .75rem;
+           font-weight: 600; color: #fff; text-transform: capitalize; }
+  .badge.open { background: var(--open); }
+  .badge.in_progress { background: var(--progress); }
+  .badge.resolved { background: var(--resolved); }
+  .row { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+  .row select { width: auto; padding: 5px 8px; font-size: .85rem; }
+  #msg { margin-top: 10px; font-size: .9rem; }
+  .ok { color: var(--resolved); } .err { color: #b91c1c; }
+  .empty { color: var(--muted); text-align: center; padding: 24px 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>CivicPulse</h1>
+  <p>Report potholes, garbage, broken streetlights and more. Track them until they're fixed.</p>
+</header>
+
+<main>
+  <section>
+    <h2>Report an issue</h2>
+    <form id="form">
+      <label for="title">Title *</label>
+      <input id="title" maxlength="120" required placeholder="Large pothole near bus stand">
+
+      <label for="category">Category</label>
+      <select id="category">
+        <option value="pothole">Pothole</option>
+        <option value="garbage">Garbage</option>
+        <option value="streetlight">Streetlight</option>
+        <option value="water">Water supply</option>
+        <option value="drainage">Drainage</option>
+        <option value="other">Other</option>
+      </select>
+
+      <label for="location">Location *</label>
+      <input id="location" maxlength="200" required placeholder="Street / landmark, Madurai">
+
+      <label for="description">Description</label>
+      <textarea id="description" maxlength="1000" placeholder="Anything that helps the authorities"></textarea>
+
+      <label for="photo">Photo (optional)</label>
+      <input id="photo" type="file" accept="image/jpeg,image/png,image/webp">
+
+      <button class="primary" id="submit" type="submit">Submit report</button>
+      <div id="msg" role="status"></div>
+    </form>
+  </section>
+
+  <section>
+    <h2>Reported issues</h2>
+    <div class="toolbar">
+      <label for="filter" style="margin:0">Show:</label>
+      <select id="filter">
+        <option value="">All</option>
+        <option value="open">Open</option>
+        <option value="in_progress">In progress</option>
+        <option value="resolved">Resolved</option>
+      </select>
+      <button id="refresh" type="button" style="background:#e8edf3">Refresh</button>
+    </div>
+    <div id="list"><div class="empty">Loading...</div></div>
+  </section>
+</main>
+
+<script>
+  // 1) After deploying API Gateway, paste its Invoke URL here (no trailing slash):
+  const API_URL = "https://1xu49hnq1g.execute-api.ap-southeast-2.amazonaws.com";
+
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  async function api(path, options = {}) {
+    const res = await fetch(API_URL + path, {
+      headers: { "Content-Type": "application/json" }, ...options
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    return data;
+  }
+
+  function render(issues) {
+    const list = $("list");
+    if (!issues.length) { list.innerHTML = '<div class="empty">No issues found.</div>'; return; }
+    list.innerHTML = issues.map(i => `
+      <article class="issue">
+        ${i.photoUrl ? `<img src="${esc(i.photoUrl)}" alt="Photo of ${esc(i.title)}" loading="lazy">` : ""}
+        <div class="row">
+          <h3>${esc(i.title)}</h3>
+          <span class="badge ${esc(i.status)}">${esc(i.status.replace("_", " "))}</span>
+        </div>
+        <div>${esc(i.description)}</div>
+        <div class="meta">${esc(i.category)} &middot; ${esc(i.location)} &middot;
+          ${new Date(i.createdAt).toLocaleString()}</div>
+        <div class="row">
+          <span class="meta">Update status:</span>
+          <select data-id="${esc(i.issueId)}" class="status-select">
+            ${["open", "in_progress", "resolved"].map(s =>
+              `<option value="${s}" ${s === i.status ? "selected" : ""}>${s.replace("_", " ")}</option>`).join("")}
+          </select>
+        </div>
+      </article>`).join("");
+  }
+
+  async function load() {
+    try {
+      const status = $("filter").value;
+      const data = await api("/issues" + (status ? `?status=${status}` : ""));
+      render(data.issues);
+    } catch (e) {
+      $("list").innerHTML = `<div class="empty err">${esc(e.message)}</div>`;
+    }
+  }
+
+  $("form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const btn = $("submit"), msg = $("msg");
+    btn.disabled = true; msg.className = ""; msg.textContent = "Submitting...";
+    try {
+      const file = $("photo").files[0];
+      const payload = {
+        title: $("title").value, category: $("category").value,
+        location: $("location").value, description: $("description").value,
+        photoContentType: file ? file.type : undefined,
+      };
+      const data = await api("/issues", { method: "POST", body: JSON.stringify(payload) });
+
+      if (file && data.uploadUrl) {
+        const up = await fetch(data.uploadUrl, {
+          method: "PUT", headers: { "Content-Type": file.type }, body: file
+        });
+        if (!up.ok) throw new Error("Issue saved, but photo upload failed");
+      }
+      msg.className = "ok"; msg.textContent = "Thank you! Your report was submitted.";
+      $("form").reset();
+      load();
+    } catch (e) {
+      msg.className = "err"; msg.textContent = e.message;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $("list").addEventListener("change", async (ev) => {
+    if (!ev.target.classList.contains("status-select")) return;
+    try {
+      await api(`/issues/${ev.target.dataset.id}`, {
+        method: "PATCH", body: JSON.stringify({ status: ev.target.value })
+      });
+      load();
+    } catch (e) { alert(e.message); }
+  });
+
+  $("filter").addEventListener("change", load);
+  $("refresh").addEventListener("click", load);
+  load();
+</script>
+</body>
+</html>
